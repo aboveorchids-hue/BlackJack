@@ -1,7 +1,7 @@
 (function () {
   'use strict';
   const E = window.BJEngine, V = window.BJVision, TPL = window.BJTemplates, CH = window.BJChart, A = window.BJAudio;
-  const VERSION = '10';
+  const VERSION = '11';
   const $ = id => document.getElementById(id);
   const SUIT_SYM = { S: '♠', H: '♥', D: '♦', C: '♣' };
   const RED = { H: 1, D: 1 };
@@ -69,7 +69,7 @@
   let frameNo = 0;
   let activeTab = 'live';
 
-  // ---------- 資金：餘額與下注建議（破產機率 ≤ 1% 下成長最快） ----------
+  // ---------- 資金：餘額與下注建議（餘額 1/22） ----------
   const MIN_BET = 100;
   const bank = { auto: null, cand: { v: null, n: 0 }, value: null, source: null, start: null, rec: null, pending: false, geom: null };
   const fmtN = n => n.toLocaleString('en-US');
@@ -82,20 +82,17 @@
     if (bank.cand.n >= (big ? 15 : 3) && (v !== bank.auto || bank.source !== 'auto')) { bank.auto = v; setBank(v, 'auto'); }
   }
 
-  // 下注＝「保留金＋Kelly」：bet = Kelly 比例 × (餘額 − 保留金)，取 100 的倍數往下捨（最少 100）。
-  //  - Kelly 比例 0.0517（約 1/19）：依本遊戲規則 2,400 萬手模擬的輸贏分布算出、長期成長最快的比例
-  //  - 保留金 2,500：搜尋得到「只要注碼超過 100，最終破產機率都 ≤ 1%」的最小值（再留一點安全餘裕）
-  //  - 降注有 50 的緩衝，避免在門檻附近來回跳
-  const KELLY = 0.05174, RESERVE = 2500, RUIN_LIMIT = 0.01;
+  // 下注＝餘額 × 1/22，取 100 的倍數往下捨（最少 100）。
+  //  升注：餘額夠下一級就升；降注：餘額 < 目前注碼的 20 倍才降，避免來回跳。
+  const DIV = 22, DOWN = 20, RUIN_LIMIT = 0.01;
   function recommendBet(bal, cur) {
-    const raw = KELLY * (bal - RESERVE);
-    const target = Math.max(MIN_BET, Math.floor(raw / MIN_BET) * MIN_BET);
+    const target = Math.max(MIN_BET, Math.floor(bal / DIV / MIN_BET) * MIN_BET);
     if (cur == null || target >= cur) return target;
-    return raw < cur - 50 ? target : cur;
+    return bal < cur * DOWN ? target : cur;
   }
 
   // 照上面的規則「一直玩下去」的最終破產機率（餘額 < 100）。每個點各模擬 10 萬次；中間用對數內插。
-  const RUIN_TABLE = [[200, 0.82713], [300, 0.74971], [500, 0.6171], [700, 0.50376], [1000, 0.37325], [1500, 0.22979], [2000, 0.14014], [2500, 0.08585], [3000, 0.05558], [3500, 0.03485], [4000, 0.02351], [4600, 0.01555], [5000, 0.01157], [5500, 0.00957], [6100, 0.00783], [6400, 0.00674], [7000, 0.00664], [8000, 0.00458], [10000, 0.00345], [12000, 0.0027], [15000, 0.00212], [20000, 0.00157], [30000, 0.00101], [50000, 0.00048], [100000, 0.0003]];
+  const RUIN_TABLE = [[200, 0.832667], [300, 0.7579], [500, 0.623517], [700, 0.51825], [1000, 0.387717], [1500, 0.241967], [2000, 0.157267], [2500, 0.10795], [3000, 0.074533], [3500, 0.057283], [4000, 0.045317], [4600, 0.036633], [5000, 0.033967], [5500, 0.02765], [6100, 0.0243], [6400, 0.0237], [7000, 0.02105], [8000, 0.016233], [10000, 0.013033], [12000, 0.009833], [15000, 0.007283], [20000, 0.00545], [30000, 0.003067], [50000, 0.001683], [100000, 0.000667]];
   function ruinProb(bal) {
     if (bal < 100) return 1;
     const T = RUIN_TABLE;
@@ -107,7 +104,7 @@
       }
     }
     const [bn, pn] = T[T.length - 1];
-    return pn * Math.pow(bn / bal, 0.68);   // 更高的餘額：依尾端趨勢外推
+    return pn * Math.pow(bn / bal, 1.3);   // 更高的餘額：依尾端趨勢外推
   }
   // 破產機率降到 1% 以下需要的餘額
   const SAFE_BAL = (() => { for (let b = 100; b < 50000; b += 50) if (ruinProb(b) <= RUIN_LIMIT) return b; return 50000; })();
@@ -151,7 +148,7 @@
     const rEl = $('bankRuin');
     rEl.textContent = fmtPct(pr);
     rEl.className = pr > RUIN_LIMIT ? 'c-stand' : 'c-hit';
-    $('bankWarn').textContent = pr > RUIN_LIMIT ? `⚠ 最低注 100 也超過 1%，餘額到 ${fmtN(Math.ceil(SAFE_BAL / 100) * 100)} 才會降到 1% 以下` : '';
+    $('bankWarn').textContent = pr > RUIN_LIMIT ? `⚠ 破產機率高於 1%，餘額到 ${fmtN(Math.ceil(SAFE_BAL / 100) * 100)} 才會降到 1% 以下` : '';
   }
 
   // 換注提醒只在兩局之間發出，不蓋過補牌／不補的提示音
