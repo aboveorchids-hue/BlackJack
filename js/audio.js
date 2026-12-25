@@ -13,7 +13,7 @@
         master.gain.value = volume;
         master.connect(ctx.destination);
       }
-      if (ctx.state === 'suspended') ctx.resume();
+      wake();
       // 播一個無聲的 buffer 讓 iOS 解鎖
       const b = ctx.createBuffer(1, 1, 22050), s = ctx.createBufferSource();
       s.buffer = b; s.connect(master); s.start(0);
@@ -25,6 +25,9 @@
       }
     } catch (e) { /* 忽略 */ }
   }
+
+  // 被其他聲音或來電打斷後（iOS 的狀態是 interrupted）也要能恢復
+  function wake() { try { if (ctx && ctx.state !== 'running') { const p = ctx.resume(); if (p && p.catch) p.catch(() => {}); } } catch (e) { /* 忽略 */ } }
 
   function tone(freq, start, dur, type, gain) {
     if (!ctx) return;
@@ -73,24 +76,28 @@
     } catch (e) { /* 忽略 */ }
   }
 
+  // 排隊中的語音只留最新的一句（新的建議蓋過舊的）
+  let waiting = null;
+  function speakLater(text, ms) { clearTimeout(waiting); waiting = setTimeout(() => speak(text), ms); }
+
   function cue(action, opts) {
     opts = opts || {};
-    if (ctx && ctx.state === 'suspended') ctx.resume();
+    wake();
     // 不確定：先低音「嘟嘟」警示，再出同樣的建議音；語音加上「請確認」
     const lead = opts.uncertain && opts.beep !== false ? 0.45 : 0;
     if (opts.beep !== false) {
       if (opts.uncertain) PATTERNS.U();
       if (PATTERNS[action]) setTimeout(() => PATTERNS[action](), lead * 1000);
     }
-    if (opts.voice && WORDS[action]) setTimeout(() => speak((opts.uncertain ? '請確認，' : '') + WORDS[action]), opts.beep !== false ? 450 + lead * 1000 : 0);
+    if (opts.voice && WORDS[action]) speakLater((opts.uncertain ? '請確認，' : '') + WORDS[action], opts.beep !== false ? 450 + lead * 1000 : 0);
   }
 
   // 任意文字提示（例如「下注 200」）：先叮咚再唸
   function say(pattern, text, opts) {
     opts = opts || {};
-    if (ctx && ctx.state === 'suspended') ctx.resume();
+    wake();
     if (opts.beep !== false && PATTERNS[pattern]) PATTERNS[pattern]();
-    if (opts.voice) setTimeout(() => speak(text), opts.beep !== false ? 380 : 0);
+    if (opts.voice) speakLater(text, opts.beep !== false ? 380 : 0);
   }
 
   function setVolume(v) { volume = v; if (master) master.gain.value = v; }

@@ -40,7 +40,7 @@ function draw(o) {
   return { im, a: { x: ax, y: ay, H } };
 }
 const C = s => s.split(' ').map(x => (x === '?' ? x : { r: x.slice(0, -1), s: x.slice(-1) }));
-const read = o => { const { im, a } = draw(Object.assign({ H: 121, btn: 'on', bet: 100, bal: 1464, p: [], d: [] }, o)); return V.readTable(im, { x: a.x + 2, y: a.y - 2, H: a.H }, T); };
+const read = o => { const { im, a } = draw(Object.assign({ H: 121, btn: 'on', bet: 100, bal: 3250, p: [], d: [] }, o)); return V.readTable(im, { x: a.x + 2, y: a.y - 2, H: a.H }, T); };
 const show = t => t.dealer.rank + t.dealer.suit + '|' + t.player.map(c => c.rank + c.suit).join(' ');
 
 let n = 0;

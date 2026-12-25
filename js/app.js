@@ -100,7 +100,7 @@
   function setBank(v, source, now) {
     if (source === 'auto') tracker.balance(v, now, live.stage === 'play' || live.stage === 'deal');   // 牌局中途才開始讀：這局的注已經先扣掉了
     bank.value = v; bank.source = source;
-    if (bank.start == null) bank.start = totalNow();
+    if (source === 'manual' && bank.start == null) bank.start = v;
     if (!tracker.cur && tracker.staked === 0 && live.stage !== 'deal') recomputeBet(v);
     renderBank();
   }
@@ -190,7 +190,8 @@
   // 套用使用者的點牌修正，整理成引擎要的格式
   function viewOf(t) {
     const raw = t.dealer.rank + '|' + t.player.map(c => c.rank).join(',');
-    if (overrides.raw !== raw) overrides = { raw, map: {} };
+    // 同一手牌多補一張時，之前的修正繼續有效；換一手牌就清掉
+    if (overrides.raw !== raw) overrides = { raw, map: overrides.raw && raw.startsWith(overrides.raw + ',') ? overrides.map : {} };
     const o = overrides.map, fixedAny = Object.keys(o).length > 0;
     const player = t.player.map((c, i) => ({ r: o[i] || c.rank, s: c.suit, q: c.fail || c.wasFail ? 0 : c.suitMargin || 0 }));
     const up = { r: o.D || t.dealer.rank, s: t.dealer.suit };
@@ -215,6 +216,7 @@
       player: v && v.ok ? v.player : null, pOk: !!(v && v.ok && v.totalOk), up: v && v.ok ? v.up : null, uOk: t.dealerOk === true || !!overrides.map.D,
       dealer: t.dealerHand && t.dealerHand.ok ? t.dealerHand.cards.map(c => ({ r: c.rank, s: c.suit })) : null,
     });
+    if (bank.start == null && bank.source === 'auto' && tracker.value != null && !tracker.late) { bank.start = totalNow(); renderBank(); }   // 「本次」從第一次讀到完整餘額開始算
     if (had && !tracker.cur) afterHand(now);
     else if (tracker.cur && bank.source === 'auto') {          // 莊家牌面一確定輸贏就先算好下一局的注，不等牌收掉（「加速」會自動接著發牌）
       const e = tracker.decided(now);
