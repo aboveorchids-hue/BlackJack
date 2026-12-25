@@ -22,6 +22,7 @@ const g = { util: B.defaultUtil };
 assert.strictEqual(row([c('7', 'H'), c('7', 'C')], g), 'HHHHHHHHHH', '7-7 補牌');
 assert.strictEqual(row([c('6', 'H'), c('5', 'C')], g), 'DDDDDDHHHH', 'hard 11');
 assert.strictEqual(E.analyze([c('7', 'H'), c('7', 'C')], c('6', 'S'), g).evBest, 'D');
+for (const [bal, bet, want] of [[8800, 400, 'H'], [10000, 400, 'H'], [10800, 400, 'D'], [13000, 400, 'D']]) assert.strictEqual(E.analyze([c('7', 'H'), c('7', 'C')], c('6', 'S'), { util: B.makeUtil(bal, bet) }).best, want, `7-7 對 6：餘額 ${bal}、注 ${bet}`);
 assert.strictEqual(E.analyze([c('6', 'H'), c('5', 'C')], c('6', 'S'), { util: B.defaultUtil, rules: { canDouble: false } }).best, 'H', '不能加倍時不建議加倍');
 
 // 4) 手算核對
