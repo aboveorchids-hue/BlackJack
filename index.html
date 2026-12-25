@@ -7,11 +7,11 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>21 點小助手</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b2a1c'/%3E%3Ctext x='32' y='44' font-size='30' text-anchor='middle' fill='%23e8c15a' font-family='Arial' font-weight='bold'%3E21%3C/text%3E%3C/svg%3E">
-<link rel="stylesheet" href="css/app.css?v=11">
+<link rel="stylesheet" href="css/app.css?v=12">
 </head>
 <body>
 <header class="top">
-  <div class="brand">21 點小助手 <span class="ver">v11</span></div>
+  <div class="brand">21 點小助手 <span class="ver">v12</span></div>
   <div id="status" class="status idle">未開始</div>
 </header>
 
@@ -20,7 +20,7 @@
   <section id="bankbar" class="bankbar hidden">
     <span>餘額 <b id="bankVal">—</b><small id="bankSrc"></small></span>
     <span>本次 <b id="bankPL">—</b></span>
-    <span>建議下注 <b id="bankBet" class="c-double">—</b></span>
+    <span>建議下注 <b id="bankBet" class="c-double">—</b><small id="bankCur"></small></span>
     <span>破產機率 <b id="bankRuin">—</b></span>
     <span id="bankWarn" class="bankwarn"></span>
   </section>
@@ -43,6 +43,7 @@
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="live">即時</button>
     <button class="tab" data-tab="manual">手動輸入</button>
+    <button class="tab" data-tab="log">紀錄</button>
     <button class="tab" data-tab="chart">策略表</button>
     <button class="tab" data-tab="help">說明</button>
   </nav>
@@ -91,9 +92,19 @@
     </div>
   </section>
 
+  <!-- 牌局紀錄 -->
+  <section class="panel hidden" id="tab-log">
+    <div id="logStats"></div>
+    <div class="btnrow logbtn"><button id="logExport" class="btn small">匯出紀錄</button><button id="logClear" class="btn small">清除紀錄</button></div>
+    <div class="logwrap"><table id="logTable" class="log hidden">
+      <thead><tr><th>時間</th><th>你</th><th>莊家</th><th>動作</th><th>注碼</th><th>輸贏（注）</th></tr></thead>
+      <tbody id="logList"></tbody>
+    </table></div>
+  </section>
+
   <!-- 策略表 -->
   <section class="panel hidden" id="tab-chart">
-    <p class="muted">依你的規則算出的最優解。<b class="c-hit">H</b>=補牌、<b class="c-stand">S</b>=不補牌、<b class="c-double">D</b>=加倍。標 * 的格子會因實際是哪幾張牌而不同，以即時計算為準。</p>
+    <p class="muted">以「注碼＝餘額 1/22、長期成長最快」算出來的打法。<b class="c-hit">H</b>=補牌、<b class="c-stand">S</b>=不補牌、<b class="c-double">D</b>=加倍。標 * 的格子會因實際是哪幾張牌而不同；即時建議還會依你當下的餘額和注碼調整，以即時計算為準。</p>
     <div id="chart"></div>
   </section>
 
@@ -104,39 +115,54 @@
       <li>用 <b>Safari</b> 開這個網頁（iPadOS 27 以上）。</li>
       <li>把遊戲和 Safari <b>並排放</b>（台前調度或視窗模式），Safari 要留在畫面上，不能縮到背景，不然 iPad 會暫停網頁。</li>
       <li>按「開始螢幕分享」，系統視窗出現後選擇分享螢幕。</li>
-      <li>回到遊戲照常玩。輪到你（莊家還有一張蓋牌）時，會發出提示音並顯示建議。</li>
-      <li>中途翻轉 iPad 沒關係，會自動重新找畫面方向（約 1 秒）；按鈕下方的灰字會顯示目前擷取的方向。</li>
-      <li>讀到的牌加起來和遊戲顯示的總點數一致就算確認；只有一張讀不清楚時，會用「總點數 − 其他牌」推算（藍虛框）。萬一確認不了，仍會給建議並標示「⚠ 讀牌未確認」，提示音也會先多兩聲低音「嘟嘟」。</li>
+      <li>回到遊戲照常玩。<b>「不補牌／補牌」按鈕亮起來</b>（輪到你）時，會發出提示音並顯示建議。</li>
+      <li>中途翻轉 iPad 沒關係，會自動重新找畫面方向；按鈕下方的灰字會顯示目前擷取的方向。</li>
       <li>沒聲音的話：按「測試聲音」、確認 iPad 音量。</li>
     </ol>
+    <h3>怎麼決定補不補</h3>
+    <ul>
+      <li>每一手都把「之後所有可能的牌」精確算完，再選<b>讓餘額長期成長最快</b>的動作：同時考慮平均贏多少，以及這一注佔你餘額多大。</li>
+      <li>所以跟「單看這一局平均贏最多」有時不同。最常見的是 <b>7、7 起手改成補牌</b>：加倍平均贏比較多，但靠的是 1/14 左右的 777；補牌一樣有機會中 777，輸贏卻小很多。</li>
+      <li>兩者不同的時候，建議卡下方會寫出差多少。餘額遠大於注碼時，建議會自動變回「平均贏最多」。</li>
+      <li>一直照 1/22 下注時，比舊版（只看平均）長期成長更快，破產機率約少三成（1 萬餘額：2.1% → 1.5%）。</li>
+    </ul>
+    <h3>怎麼讀牌</h3>
+    <ul>
+      <li>讀每張牌的點數與花色，再跟遊戲自己顯示的總點數核對；兩邊一致才算確認。</li>
+      <li>只有一張讀不清楚時，用總點數推算（藍虛框）。萬一確認不了，仍會給建議並標示「⚠ 讀牌未確認」，提示音會先多兩聲低音「嘟嘟」；點那張牌可以修正這一手。</li>
+      <li>讀牌未確認時，下方會出現「回報讀錯畫面」，可以把那一刻的畫面存下來傳給開發者。</li>
+    </ul>
     <h3>下注建議（餘額 1/22）</h3>
     <ul>
-      <li>自動讀遊戲左下角的金幣餘額（讀不到時可在「即時」頁手動輸入）。</li>
+      <li>自動讀左下角的金幣餘額，也會讀右邊黃色數字（你目前放的注）。讀不到時可在「即時」頁手動輸入餘額。</li>
       <li>建議下注＝餘額 ÷ 22，取 100 的倍數往下捨，最少 100。例如 4,400 → 200、10,000 → 400、50,000 → 2,200。</li>
       <li>升注：餘額夠下一級就升；降注：餘額掉到目前注碼 20 倍以下才降，避免來回跳。</li>
-      <li>「破產機率」是從現在的餘額起、一直照建議打，最後輸到不夠下 100 的機率（例如 1,000 約 39%、10,000 約 1.3%、50,000 約 0.17%）。</li>
-      <li>要換注時會「叮咚」並唸「下注 ○○○」：每局結束、牌收掉後立刻判斷，一定在下一局發牌前提醒。</li>
+      <li>要換注時會「叮咚」並唸「下注 ○○○」：牌一收掉就提醒，不用等派彩跑完，一定在下一局發牌前。你已經放對注就不會唸。</li>
+      <li>「破產機率」是從現在的餘額起、一直照建議打，最後輸到不夠下 100 的機率（1,000 約 40%、10,000 約 1.5%、50,000 約 0.2%）。</li>
+    </ul>
+    <h3>「紀錄」頁在做什麼</h3>
+    <ul>
+      <li>每打完一局自動記下雙方的牌、你的動作和輸贏（只存在這台 iPad）。</li>
+      <li>自動檢查：賠率是不是照規則、實際輸贏有沒有超出正常運氣、發牌平不平均、莊家軟 17 停不停、補到 21 點會不會自動停。</li>
+      <li><b>檢查遊戲是不是每局重新洗牌</b>：大約 40～80 局就看得出來。如果牌靴其實一直沿用，會自動把前幾局出過的牌算進建議。</li>
     </ul>
     <h3>計算用的規則</h3>
     <ul>
-      <li>6 副牌，每局只扣除當局看得到的牌（不跨局記牌）。</li>
-      <li>莊家 16 點以下補牌、17 點以上停（軟 17 也停）。</li>
+      <li>6 副牌；莊家 16 點以下補牌、17 點以上停（軟 17 也停）。</li>
       <li>莊家明牌 A 或 10 點時先查 BLACKJACK，有就立刻結束（所以輪到你時，莊家一定不是 BJ）。</li>
       <li>只有兩張牌時能加倍，加倍後只補一張；不能分牌。</li>
       <li>BLACKJACK 1 賠 1.5；五龍（5 張未爆）1 賠 3；777 1 賠 10；同花 6‧7‧8 1 賠 15。</li>
       <li>加倍後湊成 777 或同花 678，原注＋加倍注都照特殊賠率。</li>
     </ul>
-    <h3>幾個和一般 21 點不一樣的地方</h3>
+    <h3>幾個和一般 21 點不一樣的地方（注碼 1/22 時）</h3>
     <ul>
       <li>因為五龍 1 賠 3，三、四張牌時常常要繼續補，例如四張牌硬 17 點一律補牌。</li>
-      <li>7、7 起手一律加倍（為了 777 的 1 賠 10）。</li>
-      <li>同花 6‧7、6‧8、7‧8 起手都要補（同花 6‧7 對莊家 5、6 要加倍）。</li>
-      <li>兩張軟牌：A,A 到 A,6 一律補；A,7 對 4、5、6 加倍、對 7 停、其餘補；A,8、A,9 停。</li>
-      <li>硬 10、硬 11 對莊家 9 改成補牌（不加倍）；硬 12 只有對 5、6 才停。</li>
+      <li>7、7 起手一律補牌（為了 777 的 1 賠 10）；同花 6‧7、6‧8 起手都補，同花 7‧8 除了對 5、6 停，其餘都補。</li>
+      <li>兩張軟牌：A,A 到 A,6 一律補；A,7 對 6 加倍、對 7 停、其餘補；A,8、A,9 停。</li>
+      <li>硬 10、硬 11 對莊家 2～7 加倍，對 8 以上改成補牌；硬 9 一律補；硬 12 只有對 5、6 才停。</li>
     </ul>
-    <p class="muted">照這套規則、每手都照建議打，長期期望值約每注 <b>+7%</b>（電腦模擬 20 萬局：+7.35% ±0.56%），主要來自五龍 1 賠 3。前提是遊戲真的照說明隨機發牌。</p>
-    <p class="muted">建議旁邊的數字是每 1 單位注碼的期望值（例如 +0.23 代表長期平均每注贏 0.23 注）。21 點時若遊戲自動停牌，就不用理會「補牌」的建議。</p>
-    <p class="muted">讀牌未確認時，下方會出現「回報讀錯畫面」，按下去可以把那一刻的畫面存下來或分享，傳給開發者修正。</p>
+    <p class="muted">照這套規則、每手都照建議打，長期平均約每注 <b>+6.9%</b>（精確計算），主要來自五龍 1 賠 3。前提是遊戲真的照說明隨機發牌——「紀錄」頁會用你的實際牌局幫你檢查。</p>
+    <p class="muted">建議旁邊的數字是「這一局平均輸贏幾注」（例如 +0.23 代表長期平均每注贏 0.23 注）。</p>
   </section>
 </main>
 
@@ -149,13 +175,15 @@
 </div>
 
 <video id="video" muted playsinline autoplay class="offscreen"></video>
-<canvas id="work" class="hidden"></canvas>
 
-<script src="js/engine.js?v=11"></script>
-<script src="js/vision.js?v=11"></script>
-<script src="js/templates.js?v=11"></script>
-<script src="js/chart-data.js?v=11"></script>
-<script src="js/audio.js?v=11"></script>
-<script src="js/app.js?v=11"></script>
+<script src="js/engine.js?v=12"></script>
+<script src="js/bank.js?v=12"></script>
+<script src="js/game.js?v=12"></script>
+<script src="js/vision.js?v=12"></script>
+<script src="js/templates.js?v=12"></script>
+<script src="js/capture.js?v=12"></script>
+<script src="js/chart-data.js?v=12"></script>
+<script src="js/audio.js?v=12"></script>
+<script src="js/app.js?v=12"></script>
 </body>
 </html>

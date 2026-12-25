@@ -1,11 +1,12 @@
 (function () {
   'use strict';
-  const E = window.BJEngine, V = window.BJVision, TPL = window.BJTemplates, CH = window.BJChart, A = window.BJAudio;
-  const VERSION = '11';
+  const E = window.BJEngine, B = window.BJBank, G = window.BJGame, CH = window.BJChart, A = window.BJAudio, CAP = window.BJCapture;
+  const VERSION = '12';
   const $ = id => document.getElementById(id);
   const SUIT_SYM = { S: '♠', H: '♥', D: '♦', C: '♣' };
   const RED = { H: 1, D: 1 };
   const LABEL = { H: '補牌', S: '不補牌', D: '加倍', BJ: 'BLACKJACK', DONE: '已獲勝', BUST: '爆牌' };
+  const isMove = a => a === 'H' || a === 'S' || a === 'D';
 
   // ---------- 設定 ----------
   const store = {
@@ -13,34 +14,37 @@
     set(k, v) { try { localStorage.setItem('bj_' + k, JSON.stringify(v)); } catch (e) { /* 私密模式 */ } },
   };
   const settings = { beep: store.get('beep', true), voice: store.get('voice', true), preview: store.get('preview', false), vol: store.get('vol', 0.8) };
+  try { localStorage.removeItem('bj_learned'); } catch (e) { /* v8 以前的牌面學習資料，已不使用 */ }
 
-  // ---------- 模板（含學習） ----------
-  // 不再學習牌面（v8）：曾因學到讀錯的牌而越錯越多。清掉舊資料，只用內建模板。
-  store.set('learned', []);
-  const T = { rank: TPL.rank, suit: TPL.suit, digit: TPL.digit };
+  const fmt = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(2);
+  const fmtN = n => Math.round(n).toLocaleString('en-US');
+  const fmtPct = p => p >= 0.1 ? Math.round(p * 100) + '%' : p >= 0.01 ? (p * 100).toFixed(1) + '%' : p >= 0.0001 ? (p * 100).toFixed(2) + '%' : '<0.01%';
+  const cardText = c => c.r + (c.s ? SUIT_SYM[c.s] : '');
+  const esc = s => String(s).replace(/[&<>]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[m]));
+
+  let activeTab = 'live';
 
   // ---------- 建議卡 ----------
-  const fmt = x => (x >= 0 ? '+' : '−') + Math.abs(x).toFixed(2);
-  const cardText = c => c.r + (c.s ? SUIT_SYM[c.s] : '');
-
-  function renderAdvice(res, player, up, unconfirmed) {
-    const box = $('advice');
-    box.className = 'advice ' + (['H', 'S', 'D'].includes(res.best) ? res.best : '') + (unconfirmed ? ' unconf' : '');
+  function renderAdvice(res, player, up, o) {
+    o = o || {};
+    $('advice').className = 'advice ' + (isMove(res.best) ? res.best : '') + (o.unconfirmed ? ' unconf' : '');
     $('adviceAction').textContent = LABEL[res.best] || res.best;
     const t = E.handTotal(player);
-    $('adviceHand').textContent = `你 ${player.map(cardText).join(' ')} ＝ ${t.total}${t.soft ? '（軟）' : ''}　｜　莊家 ${up.r === '10' ? '10' : up.r}`;
-    const ev = res.ev || {};
-    const parts = [];
-    if (ev.hit !== undefined) parts.push(`補牌 <b class="${res.best === 'H' ? 'c-hit' : ''}">${fmt(ev.hit)}</b>`);
-    if (ev.stand !== undefined) parts.push(`不補 <b class="${res.best === 'S' ? 'c-stand' : ''}">${fmt(ev.stand)}</b>`);
-    if (ev.double !== undefined) parts.push(`加倍 <b class="${res.best === 'D' ? 'c-double' : ''}">${fmt(ev.double)}</b>`);
-    $('adviceEv').innerHTML = parts.length ? '期望值（每注）　' + parts.join('　') : '';
+    $('adviceHand').textContent = `你 ${player.map(cardText).join(' ')} ＝ ${t.total}${t.soft ? '（軟）' : ''}　｜　莊家 ${up.r}`;
+    const ev = res.ev || {}, parts = [];
+    for (const [k, a, name, cls] of [['hit', 'H', '補牌', 'c-hit'], ['stand', 'S', '不補', 'c-stand'], ['double', 'D', '加倍', 'c-double']]) {
+      if (ev[k] === undefined || (a === 'D' && !res.canDouble)) continue;
+      parts.push(`${name} <b class="${res.best === a ? cls : ''}">${fmt(ev[k])}</b>`);
+    }
+    $('adviceEv').innerHTML = parts.length ? '這一局平均輸贏（注）　' + parts.join('　') : '';
     const notes = [];
-    if (unconfirmed) notes.push('⚠ 讀牌未確認，請看一下下面的牌（點牌可修正）');
+    if (o.unconfirmed) notes.push('⚠ 讀牌未確認，請看一下下面的牌（點牌可修正）');
     if (res.note) notes.push(res.note);
-    if (res.margin !== undefined && res.margin < 0.01 && ['H', 'S', 'D'].includes(res.best)) notes.push('兩個選擇很接近');
+    if (isMove(res.best) && res.evBest !== res.best) notes.push(`${LABEL[res.evBest]}平均多贏 ${(res.maxEV - res.bestEV).toFixed(2)} 注，但輸贏太大；以你的餘額，${LABEL[res.best]}長期成長較快`);
+    else if (res.margin !== undefined && res.margin < 0.01 && isMove(res.best)) notes.push('兩個選擇很接近');
+    if (player.length === 2 && !res.canDouble && isMove(res.best) && o.live) notes.push('目前不能加倍');
     if (player.length === 4 && res.best === 'H') notes.push('再一張不爆＝五龍 1 賠 3');
-    if (t.total === 21 && res.best === 'H') notes.push('若遊戲 21 點自動停牌就不用補');
+    if (o.counting) notes.push('已計入前幾局出過的牌');
     $('adviceNote').textContent = notes.join('・');
   }
   function renderMessage(cls, big, small) {
@@ -50,377 +54,287 @@
     $('adviceEv').textContent = '';
     $('adviceNote').textContent = '';
   }
-  function setStatus(cls, text) { const s = $('status'); s.className = 'status ' + cls; s.textContent = text; }
+  function setStatus(cls, text) { const s = $('status'); if (s.textContent !== text) s.textContent = text; s.className = 'status ' + cls; }
 
-  // ---------- 即時辨識 ----------
-  const video = $('video');
-  const work = $('work');
-  const wctx = work.getContext('2d', { willReadFrequently: true });
-  const cropC = document.createElement('canvas');
-  const cctx = cropC.getContext('2d', { willReadFrequently: true });
-  const pctx = $('preview').getContext('2d');
-  let stream = null, running = false, wakeLock = null;
-  let pending = { key: null, n: 0 }, shownKey = null, lastTurnSeen = 0, lastFrameOk = 0, uncertainSince = 0, uncertainCued = null;
-  let current = null; // 目前顯示的辨識結果（供修正）
-  let shownConfirmed = true;
-  let lastGeo = null;
-  const VAL = V.RANK_VAL;
-  let overrides = { raw: null, map: {} };
-  let frameNo = 0;
-  let activeTab = 'live';
+  // ---------- 牌局紀錄 ----------
+  const LOG_MAX = 3000, SHOE_LOOKBACK = 500;
+  let log = store.get('hands', []);
+  if (!Array.isArray(log)) log = [];
+  let shoe = G.shoeTest(log.slice(-SHOE_LOOKBACK));
+  const saveLog = () => { if (log.length > LOG_MAX) log = log.slice(-LOG_MAX); store.set('hands', log); };
 
   // ---------- 資金：餘額與下注建議（餘額 1/22） ----------
-  const MIN_BET = 100;
-  const bank = { auto: null, cand: { v: null, n: 0 }, value: null, source: null, start: null, rec: null, pending: false, geom: null };
-  const fmtN = n => n.toLocaleString('en-US');
+  const RUIN_LIMIT = 0.01, SAFE_BAL = B.safeBalance(RUIN_LIMIT);
+  const bank = { cand: { v: null, n: 0, t0: 0 }, value: null, source: null, start: null, rec: null, pending: false, meter: null, mcand: { v: null, n: 0, t0: 0 }, said: null, settleAt: 0 };
 
-  // 自動讀到的餘額：同一個數字連續 3 次才採用（遊戲會有數字跳動的動畫）；暴增暴減要連續 15 次
-  function feedBalance(v) {
+  const tracker = new G.Tracker({
+    onHand(h) {
+      if (h.player.length < 2 || !h.up) return;
+      if (!h.at) h.at = Date.now();
+      const o = G.pack(h);
+      if (h.rec) { for (const k of Object.keys(h.rec)) delete h.rec[k]; Object.assign(h.rec, o); } else log.push(h.rec = o);
+      saveLog();
+      shoe = G.shoeTest(log.slice(-SHOE_LOOKBACK));
+      live.offHands++;
+      live.shown = null;
+      if (activeTab === 'log') renderLog();
+    },
+    onMoney(h) { if (h.rec && h.bet) { h.rec.m = h.money; saveLog(); if (activeTab === 'log') renderLog(); } },
+  });
+
+  // 桌上籌碼也算你的錢：遊戲一放注就先從餘額扣掉，輸贏要等這局結束才確定
+  const totalNow = () => tracker.total() != null && bank.source === 'auto' ? tracker.total() : bank.value;
+
+  // 自動讀到的餘額：同一個數字穩定一小段時間才採用（遊戲有數字跳動的動畫）；暴增暴減要等更久
+  function feedBalance(v, now) {
     if (v == null || !isFinite(v)) return;
-    if (bank.cand.v === v) bank.cand.n++; else bank.cand = { v, n: 1 };
-    const big = bank.value != null && (v < bank.value * 0.5 || v > bank.value * 2 + 1000);
-    if (bank.cand.n >= (big ? 15 : 3) && (v !== bank.auto || bank.source !== 'auto')) { bank.auto = v; setBank(v, 'auto'); }
+    const c = bank.cand;
+    if (c.v !== v) { bank.cand = { v, n: 1, t0: now }; return; }
+    c.n++;
+    if (v === bank.value && bank.source === 'auto' && tracker.value === v) return;
+    // 暴增暴減、或派彩動畫跑到一半（介於舊餘額和算好的新餘額之間）卡住的數字：要停更久才信
+    const e = tracker.cur ? null : tracker.expectedAfter();
+    const big = bank.value != null && (v < bank.value * 0.5 || v > bank.value * 2 + 1000 || (e != null && v > bank.value && v < e));
+    if (c.n >= (big ? 8 : 3) && now - c.t0 >= (big ? 2000 : 350)) setBank(v, 'auto', now);
   }
-
-  // 下注＝餘額 × 1/22，取 100 的倍數往下捨（最少 100）。
-  //  升注：餘額夠下一級就升；降注：餘額 < 目前注碼的 20 倍才降，避免來回跳。
-  const DIV = 22, DOWN = 20, RUIN_LIMIT = 0.01;
-  function recommendBet(bal, cur) {
-    const target = Math.max(MIN_BET, Math.floor(bal / DIV / MIN_BET) * MIN_BET);
-    if (cur == null || target >= cur) return target;
-    return bal < cur * DOWN ? target : cur;
-  }
-
-  // 照上面的規則「一直玩下去」的最終破產機率（餘額 < 100）。每個點各模擬 10 萬次；中間用對數內插。
-  const RUIN_TABLE = [[200, 0.832667], [300, 0.7579], [500, 0.623517], [700, 0.51825], [1000, 0.387717], [1500, 0.241967], [2000, 0.157267], [2500, 0.10795], [3000, 0.074533], [3500, 0.057283], [4000, 0.045317], [4600, 0.036633], [5000, 0.033967], [5500, 0.02765], [6100, 0.0243], [6400, 0.0237], [7000, 0.02105], [8000, 0.016233], [10000, 0.013033], [12000, 0.009833], [15000, 0.007283], [20000, 0.00545], [30000, 0.003067], [50000, 0.001683], [100000, 0.000667]];
-  function ruinProb(bal) {
-    if (bal < 100) return 1;
-    const T = RUIN_TABLE;
-    if (bal <= T[0][0]) return 1 + (T[0][1] - 1) * (bal - 100) / (T[0][0] - 100);
-    for (let i = 1; i < T.length; i++) {
-      if (bal <= T[i][0]) {
-        const [b0, p0] = T[i - 1], [b1, p1] = T[i], t = (bal - b0) / (b1 - b0);
-        return Math.exp(Math.log(p0) + t * (Math.log(p1) - Math.log(p0)));
-      }
-    }
-    const [bn, pn] = T[T.length - 1];
-    return pn * Math.pow(bn / bal, 1.3);   // 更高的餘額：依尾端趨勢外推
-  }
-  // 破產機率降到 1% 以下需要的餘額
-  const SAFE_BAL = (() => { for (let b = 100; b < 50000; b += 50) if (ruinProb(b) <= RUIN_LIMIT) return b; return 50000; })();
-  const fmtPct = p => p >= 0.1 ? Math.round(p * 100) + '%' : p >= 0.01 ? (p * 100).toFixed(1) + '%' : p >= 0.0001 ? (p * 100).toFixed(2) + '%' : '<0.01%';
-
-  // 真正資金＝顯示餘額＋桌上籌碼。遊戲一放注就先從餘額扣掉，所以「餘額變少」其實是放籌碼（下注／加倍），
-  // 輸贏要等這局結束、牌收掉才確定。建議下注只在「桌上沒牌且沒有未結算的籌碼」時重算 → 一定在下一局發牌前提醒。
-  let chips = 0, cardsVisible = false, noCardFrames = 0;
-  function setBank(v, source) {
-    if (source === 'auto' && bank.value != null && bank.source === 'auto' && v < bank.value) chips += bank.value - v;
-    if (source === 'manual') chips = 0;
+  function setBank(v, source, now) {
+    if (source === 'auto') tracker.balance(v, now, live.stage === 'play' || live.stage === 'deal');   // 牌局中途才開始讀：這局的注已經先扣掉了
     bank.value = v; bank.source = source;
-    if (bank.start == null) bank.start = v;
-    if (!cardsVisible && chips === 0) recomputeBet();
+    if (bank.start == null) bank.start = totalNow();
+    if (!tracker.cur && tracker.staked === 0 && live.stage !== 'deal') recomputeBet(v);
     renderBank();
   }
-  function recomputeBet() {
-    if (bank.value == null) return;
-    const rec = recommendBet(bank.value, bank.rec);
+  function recomputeBet(bal, over) {
+    if (bal == null) return;
+    // 剛開始時沒有「上一次的建議」：你目前的注如果還在合理範圍（餘額 ≥ 20 倍）就當作現在這一級
+    const cur = bank.rec != null ? bank.rec : bank.meter && bank.meter * B.DOWN <= bal ? bank.meter : null;
+    const rec = B.recommendBet(bal, cur);
     if (rec !== bank.rec) { bank.rec = rec; bank.pending = true; }
     renderBank();
-    maybeAnnounceBet();
+    maybeAnnounceBet(over);
   }
-  // 每幀呼叫：桌上連續 3 幀沒牌＝這局結束（牌收掉了）→ 籌碼已結算，重算建議並立刻提醒
-  function trackCards(onTable) {
-    if (onTable) { cardsVisible = true; noCardFrames = 0; return; }
-    if (++noCardFrames === 3 && cardsVisible) { cardsVisible = false; chips = 0; recomputeBet(); }
+  // 牌收掉的那一刻：照規則算出這局輸贏後的餘額，不等派彩動畫跑完就先提醒（一定在下一局發牌前）
+  function afterHand(now) {
+    const e = tracker.expectedAfter();
+    if (e != null) { bank.settleAt = 0; recomputeBet(e); } else bank.settleAt = now + 900;
+  }
+
+  // 黃色數字（目前下注額）
+  function feedMeter(t, now) {
+    const c = bank.mcand;
+    if (t.meter == null) return;
+    if (c.v !== t.meter) { bank.mcand = { v: t.meter, n: 1, t0: now }; return; }
+    c.n++;
+    if (c.n >= 3 && now - c.t0 >= 250 && bank.meter !== t.meter) { bank.meter = t.meter; renderBank(); }
+    // 下注階段（沒有牌、按鈕亮著）：你放的注跟建議不同時提醒一次
+    if (live.stage === 'bet' && !tracker.cur && bank.rec != null && t.meter > 0 && c.n >= 6 && now - c.t0 >= 1500 && !bank.settleAt) {
+      const s = bank.said;
+      if (t.meter !== bank.rec && s && (s.rec !== bank.rec || (s.meter != null && s.meter !== t.meter))) sayBet();   // 剛提醒過、注還沒動就不重複唸
+      bank.said = { rec: bank.rec, meter: t.meter };
+    }
   }
 
   function renderBank() {
     if (bank.value == null) return;
+    const tot = totalNow(), rec = bank.rec != null ? bank.rec : B.recommendBet(tot, null);
     $('bankbar').classList.remove('hidden');
-    $('bankVal').textContent = fmtN(bank.value);
+    $('bankVal').textContent = fmtN(tot);
     $('bankSrc').textContent = bank.source === 'manual' ? '（手動）' : '';
-    const pl = bank.value - bank.start;
-    const plEl = $('bankPL');
+    const pl = bank.start == null ? 0 : tot - bank.start, plEl = $('bankPL');
     plEl.textContent = (pl > 0 ? '+' : pl < 0 ? '−' : '') + fmtN(Math.abs(pl));
     plEl.className = pl > 0 ? 'c-hit' : pl < 0 ? 'c-stand' : '';
-    $('bankBet').textContent = fmtN(bank.rec);
-    const pr = ruinProb(bank.value);
-    const rEl = $('bankRuin');
+    $('bankBet').textContent = fmtN(rec);
+    const cur = tracker.cur ? tracker.bet() : bank.meter;
+    $('bankCur').textContent = cur && cur !== rec ? `（目前 ${fmtN(cur)}）` : '';
+    const pr = B.ruinProb(tot), rEl = $('bankRuin');
     rEl.textContent = fmtPct(pr);
     rEl.className = pr > RUIN_LIMIT ? 'c-stand' : 'c-hit';
-    $('bankWarn').textContent = pr > RUIN_LIMIT ? `⚠ 破產機率高於 1%，餘額到 ${fmtN(Math.ceil(SAFE_BAL / 100) * 100)} 才會降到 1% 以下` : '';
+    $('bankWarn').textContent = pr > RUIN_LIMIT ? `⚠ 破產機率高於 1%，餘額到 ${fmtN(SAFE_BAL)} 才會降到 1% 以下` : '';
   }
 
-  // 換注提醒只在兩局之間發出，不蓋過補牌／不補的提示音
-  function maybeAnnounceBet() {
-    if (!bank.pending || bank.rec == null) return;
-    if (cardsVisible) return;   // 還在這一局裡：等牌收掉再提醒
+  // 換注提醒只在「這局輸贏已定」到「下一局發牌前」發出，不蓋過補牌／不補的提示音；已經是建議的注碼就不用說
+  function maybeAnnounceBet(over) {
+    if (!bank.pending || bank.rec == null || (tracker.cur && !over)) return;
     bank.pending = false;
+    if ((tracker.cur ? tracker.bet() : bank.meter) === bank.rec) { bank.said = { rec: bank.rec, meter: bank.rec }; return; }
+    sayBet();
+  }
+  function sayBet() {
     const bar = $('bankbar'); bar.classList.remove('flash'); void bar.offsetWidth; bar.classList.add('flash');
+    bank.said = { rec: bank.rec, meter: null };
     A.say('B', '下注 ' + bank.rec, { beep: settings.beep, voice: settings.voice });
   }
 
-  // ---------- 畫面方向 ----------
-  // iPad 翻轉後，分享出來的畫面可能維持開始分享時的方向（內容變成側躺），甚至被拉長。
-  // 所以把每一幀先畫到 frameC（可旋轉／可對調長寬），找不到牌桌時輪流試各種方向。
-  const frameC = document.createElement('canvas');
-  const fctx = frameC.getContext('2d');
-  const MODES = [];
-  for (const swap of [false, true]) for (const rot of [0, 90, 270, 180]) MODES.push({ rot, swap });
-  const RES = [480000, 1100000];
-  let good = { mode: 0, res: 0 };        // 最後一次找到牌桌的組合
-  let probe = 0;                         // 搜尋時輪流試的組合
-  let lastTableAt = 0, lastVW = 0, lastVH = 0;
-
-  function drawFrame(mode) {
-    let w0 = video.videoWidth, h0 = video.videoHeight;
-    if (mode.swap) { const t = w0; w0 = h0; h0 = t; }
-    const s = Math.min(1, 2400 / Math.max(w0, h0));
-    const dw = Math.round(w0 * s), dh = Math.round(h0 * s);
-    const side = mode.rot === 90 || mode.rot === 270;
-    const fw = side ? dh : dw, fh = side ? dw : dh;
-    if (frameC.width !== fw) frameC.width = fw;
-    if (frameC.height !== fh) frameC.height = fh;
-    fctx.setTransform(1, 0, 0, 1, 0, 0);
-    if (mode.rot === 90) { fctx.translate(fw, 0); fctx.rotate(Math.PI / 2); }
-    else if (mode.rot === 180) { fctx.translate(fw, fh); fctx.rotate(Math.PI); }
-    else if (mode.rot === 270) { fctx.translate(0, fh); fctx.rotate(-Math.PI / 2); }
-    fctx.imageSmoothingEnabled = true; fctx.imageSmoothingQuality = 'high';
-    fctx.drawImage(video, 0, 0, dw, dh);
-    fctx.setTransform(1, 0, 0, 1, 0, 0);
+  // 這一手要用的「輸贏價值」與能不能加倍
+  function context(t) {
+    const total = totalNow(), bet = tracker.bet() || bank.meter || bank.rec;
+    const util = total && bet ? B.makeUtil(Math.max(total, bet), bet) : B.defaultUtil;
+    let can = t && t.buttons ? t.buttons.dbl : null;
+    if (can == null) can = bank.value == null || !bet || bank.source !== 'auto' ? true : bank.value >= (tracker.staked > 0 ? bet : 2 * bet);
+    const sh = shoe.shoe();
+    return { opts: { util, rules: { canDouble: can }, shoe: sh || undefined }, counting: !!sh };
   }
 
-  function getCrop(x, y, w, h, ow, oh) {
-    const vw = frameC.width, vh = frameC.height;
-    // 夾在畫面內（Safari 的 drawImage 來源超出範圍會失敗）
-    let sx = Math.max(0, x), sy = Math.max(0, y);
-    let sw = Math.min(vw - sx, w - (sx - x)), sh = Math.min(vh - sy, h - (sy - y));
-    if (cropC.width !== ow) cropC.width = ow;
-    if (cropC.height !== oh) cropC.height = oh;
-    cctx.fillStyle = '#000'; cctx.fillRect(0, 0, ow, oh);
-    if (sw > 1 && sh > 1) {
-      const dx = (sx - x) / w * ow, dy = (sy - y) / h * oh;
-      cctx.imageSmoothingEnabled = true; cctx.imageSmoothingQuality = 'high';
-      cctx.drawImage(frameC, sx, sy, sw, sh, dx, dy, sw / w * ow, sh / h * oh);
-    }
-    return cctx.getImageData(0, 0, ow, oh);
-  }
+  // ---------- 即時判斷 ----------
+  const video = $('video');
+  const capture = new CAP.Capture(video, store.get('orientModes', {}), m => store.set('orientModes', m));
+  const live = {
+    key: null, n: 0, t0: 0, onAt: 0, frame: null, geo: null,     // 目前讀到的牌、連續幾幀、從什麼時候開始
+    shown: null, shownConf: true,                                // 已經報過的那一手
+    turnAt: -1e9, okAt: 0, offHands: 0, btnWorks: false, cardsAt: -1e9,
+    stage: null,                                                 // 'bet' 下注中、'deal' 發牌中（還沒看到牌）、'play' 桌上有牌
+  };
+  let overrides = { raw: null, map: {} };
+  let current = null;      // 目前顯示的讀牌（供修正）
 
-  // 翻轉、視窗大小改變 → 馬上開始找新方向（先試側轉）
-  let lastChangeAt = 0;
-  function orientationChanged() { lastTableAt = 0; probe = 0; lastChangeAt = performance.now(); }
-
-  // iPad 目前的旋轉角度（0/90/180/270）。分享開始後畫面方向通常不會跟著轉，
-  // 所以用「開始時角度 → 目前角度」直接推算要把畫面轉幾度；成功過的組合記起來，下次翻轉立刻套用。
-  function deviceAngle() {
-    let a = (screen.orientation && typeof screen.orientation.angle === 'number') ? screen.orientation.angle
-      : (typeof window.orientation === 'number' ? window.orientation : 0);
-    return ((a % 360) + 360) % 360;
-  }
-  let startAngle = 0, angleKey = null;
-  const learnedModes = store.get('orientModes', {});
-  const modeIndex = (rot, swap) => MODES.findIndex(m => m.rot === rot && m.swap === swap);
-  function checkAngle() {
-    const a = deviceAngle(), key = startAngle + '>' + a;
-    if (key === angleKey) return;
-    angleKey = key;
-    let m = learnedModes[key];
-    if (m === undefined) m = modeIndex((a - startAngle + 360) % 360, false);
-    if (m < 0) m = 0;
-    good = { mode: m, res: good.res };
-    orientationChanged();
-  }
-  window.addEventListener('orientationchange', orientationChanged);
-  if (screen.orientation && screen.orientation.addEventListener) screen.orientation.addEventListener('change', orientationChanged);
-  video.addEventListener('resize', orientationChanged);
-
-  function runMode(c) {
-    drawFrame(MODES[c.mode]);
-    const FW = frameC.width, FH = frameC.height;
-    // 工作解析度約 48 萬像素（直式 600 寬、橫式 800 寬）；遊戲視窗很小時用 110 萬像素
-    const WORK = Math.min(FW, Math.round(Math.sqrt(RES[c.res] * FW / FH)));
-    const scale = FW / WORK, wh = Math.round(FH / scale);
-    if (work.width !== WORK) work.width = WORK;
-    if (work.height !== wh) work.height = wh;
-    wctx.imageSmoothingEnabled = true; wctx.imageSmoothingQuality = 'medium';
-    wctx.drawImage(frameC, 0, 0, WORK, wh);
-    const small = wctx.getImageData(0, 0, WORK, wh);
-    const r = V.recognize(small, scale, getCrop, T);
-    // 只有「讀到的牌加起來＝遊戲自己顯示的總點數」才算方向正確（被拉長的畫面有時也像牌桌，但讀不出來）
-    const solid = r.ok && (r.totalOk === true || r.consistent === true);
-    return { r, solid, c };
-  }
-
-  function nextProbe() {
-    const all = MODES.length * RES.length;
-    let k = probe++ % all;
-    if (k === good.mode + good.res * MODES.length) k = probe++ % all;
-    return { mode: k % MODES.length, res: Math.floor(k / MODES.length) };
-  }
-
-  function processFrame() {
-    const vw = video.videoWidth, vh = video.videoHeight;
-    if (!vw || !vh) return;
-    if (vw !== lastVW || vh !== lastVH) { if (lastVW) orientationChanged(); lastVW = vw; lastVH = vh; }
-    checkAngle();
-    const now = performance.now();
-    let res = runMode(good);
-    frameNo++;
-    trackCards(res.r.ok);
-    // 餘額：有牌時順便讀並記住位置；換局沒有牌時用記住的位置讀（frameC 此時還是 good 方向的畫面）
-    if (res.r.ok && res.r.geom) {
-      bank.geom = { g: res.r.geom, mode: good.mode, fw: frameC.width, fh: frameC.height };
-      feedBalance(res.r.balance);
-    } else if (bank.geom && bank.geom.mode === good.mode && bank.geom.fw === frameC.width && bank.geom.fh === frameC.height) {
-      try { feedBalance(V.readBalance(getCrop, bank.geom.g, T.digit)); } catch (e) { /* 忽略 */ }
-    }
-    if (settings.preview && frameNo % 2 === 0) drawPreview(res.r);
-    // 翻轉／畫面尺寸改變後 60 秒內，或 20 秒都沒讀到牌：每幀再多試 3 種方向
-    // 這個方向已經清楚看到牌桌（兩排牌＋莊家蓋牌、牌數幾何吻合）→ 方向沒問題，只是讀牌不確定，不必再試別的方向
-    const tableClear = res.r.ok && res.r.hidden && res.r.geomErr < 0.1 && !res.r.dealer.fail && !res.r.player.some(c => c.fail);
-    const searching = !res.solid && !tableClear && now - lastTableAt > 1000 && (now - lastChangeAt < 60000 || now - lastTableAt > 20000);
-    if (searching) {
-      for (let i = 0; i < 3 && !res.solid; i++) {
-        const t = runMode(nextProbe());
-        if (t.solid) res = t;
-      }
-    }
-    if (res.solid) {
-      let c = res.c;
-      if (c.res === 1 && res.r.table.player.h > 70) c = { mode: c.mode, res: 0 }; // 牌夠大就用低解析度（省電）
-      good = c;
-      lastTableAt = now;
-      if (angleKey && learnedModes[angleKey] !== c.mode) { learnedModes[angleKey] = c.mode; store.set('orientModes', learnedModes); }
-    }
-    if (frameNo % 6 === 0) {
-      const m = MODES[good.mode];
-      $('diag').textContent = `v${VERSION}・擷取 ${vw}×${vh}・iPad ${deviceAngle()}°（開始 ${startAngle}°）・畫面轉 ${m.rot}°${m.swap ? '（對調）' : ''}・${searching ? '搜尋方向中…' : (now - lastTableAt < 3000 ? '已鎖定' : '待命')}`;
-    }
-    if (window.__bjDebug) window.__bjDebug.push([window.__frameIdx, MODES[res.c.mode].rot + (MODES[res.c.mode].swap ? 's' : ''), res.c.res, searching, res.r.ok, res.solid, res.r.ok ? res.r.player.map(c => c.rank).join(',') : '']);
-    handleResult(res.r);
-  }
-
-  function rawKey(r) { return r.dealer.rank + '|' + r.player.map(c => c.rank + (c.suit || '')).join(','); }
-
-  function handleResult(r) {
-    const now = performance.now();
-    const turn = r.ok && r.hidden && r.geomErr < 0.15 && !r.dealer.fail && !r.player.some(c => c.fail);
-    if (r.ok) lastFrameOk = now;
-    if (!turn) {
-      pending = { key: null, n: 0 }; lastGeo = null;
-      if (now - lastTurnSeen > 1200) {
-        if (shownKey !== null || uncertainSince) {
-          shownKey = null; uncertainSince = 0;
-          $('advice').classList.add('stale');
-        }
-        const lost = !r.ok && now - lastFrameOk > 8000;
-        setStatus(lost ? 'warn' : 'on', lost ? '找不到牌桌' : '等待你的回合…');
-        if (activeTab !== 'manual' && !['H', 'S', 'D'].some(k => $('advice').classList.contains(k))) {
-          renderMessage('empty', '—', lost ? '畫面上找不到牌桌：確認遊戲有在螢幕上、沒被擋住' : '等待你的回合…');
-        }
-      }
-      return;
-    }
-    lastTurnSeen = now;
-    // 牌還在動（發牌、牌往左移）時不判斷：牌組位置連續兩幀幾乎不變才讀
-    const P = r.table.player, D = r.table.dealer;
-    const g = { px: P.x0, pw: P.w, py: P.y0, ph: P.h, dx: D.x0, dw: D.w };
-    const tol = Math.max(1.5, 0.02 * P.h);
-    const settled = lastGeo && Object.keys(g).every(k => Math.abs(g[k] - lastGeo[k]) <= tol);
-    lastGeo = g;
-    if (!settled) { pending = { key: null, n: 0 }; return; }
-    const raw = rawKey(r);
+  // 套用使用者的點牌修正，整理成引擎要的格式
+  function viewOf(t) {
+    const raw = t.dealer.rank + '|' + t.player.map(c => c.rank).join(',');
     if (overrides.raw !== raw) overrides = { raw, map: {} };
-    // 套用使用者修正
-    if (overrides.map.D) r.dealer.rank = overrides.map.D;
-    r.player.forEach((c, i) => { if (overrides.map[i]) c.rank = overrides.map[i]; });
-    const corrected = Object.keys(overrides.map).length > 0;
-
-    const confirmed = r.consistent || corrected;
-    const key = r.dealer.rank + '|' + r.player.map(c => c.rank + (c.suit || '')).join(',');
-    if (pending.key === key) pending.n++; else pending = { key, n: 1 };
-    // 確認的讀牌連續 2 幀就報；沒確認的多等到 4 幀（避免發牌動畫中途誤報），但一樣給建議
-    if (pending.n < (confirmed ? 2 : 4)) return;
-    if (key === shownKey) {
-      if (confirmed && !shownConfirmed && activeTab !== 'manual') { shownConfirmed = true; showAdvice(r, true, false); }
-      return;
-    }
-    shownKey = key; shownConfirmed = confirmed;
-    current = r;
-    if (activeTab === 'manual') return;
-    showAdvice(r, confirmed, true);
+    const o = overrides.map, fixedAny = Object.keys(o).length > 0;
+    const player = t.player.map((c, i) => ({ r: o[i] || c.rank, s: c.suit, q: c.fail || c.wasFail ? 0 : c.suitMargin || 0 }));
+    const up = { r: o.D || t.dealer.rank, s: t.dealer.suit };
+    const ok = up.r && player.every(c => c.r);
+    const vals = player.map(c => E.RANK_VALUE[c.r]);
+    // 花色只影響「同花 678」：兩張都在 6～8 而且同花色才算不同的情況
+    const s678 = player.length === 2 && vals.every(v => v >= 6 && v <= 8) && player[0].s === player[1].s ? '同花' : '';
+    return { player, up, ok, conf: t.consistent || fixedAny, totalOk: t.totalOk === true || fixedAny, key: ok ? E.RANK_VALUE[up.r] + '|' + vals.join(',') + s678 : null };
   }
 
-  function showAdvice(r, confirmed, withCue) {
-    const up = E.card(r.dealer.rank, r.dealer.suit);
-    const player = r.player.map(c => E.card(c.rank, c.suit));
-    const res = E.analyze(player, up);
-    renderAdvice(res, player, up, !confirmed);
-    renderReadout(r);
-    setStatus(confirmed ? 'turn' : 'warn', confirmed ? '輪到你' : '輪到你・讀牌未確認');
-    // 不確定時換提示音：先低音「嘟嘟」再出建議音，語音說「請確認」
-    if (withCue && ['H', 'S', 'D'].includes(res.best)) A.cue(res.best, { beep: settings.beep, voice: settings.voice, uncertain: !confirmed });
-    if (withCue && !confirmed) takeSnapshot(r);
+  function handle(t, now) {
+    const repeat = t === live.frame;
+    live.frame = t;
+    const v = t.ok ? viewOf(t) : null;
+    if (t.ok) live.okAt = live.cardsAt = now;
+    if (t.empty) live.okAt = now;
+    live.stage = t.ok ? 'play' : !t.empty ? null : t.buttons.state === 'on' ? 'bet' : t.buttons.state === 'off' ? 'deal' : null;
+
+    const had = tracker.cur;
+    tracker.feed({
+      t: now, table: t.ok, box: t.empty, btn: t.buttons.state, bet: t.meter,
+      player: v && v.ok ? v.player : null, pOk: !!(v && v.ok && v.totalOk), up: v && v.ok ? v.up : null, uOk: t.dealerOk === true || !!overrides.map.D,
+      dealer: t.dealerHand && t.dealerHand.ok ? t.dealerHand.cards.map(c => ({ r: c.rank, s: c.suit })) : null,
+    });
+    if (had && !tracker.cur) afterHand(now);
+    else if (tracker.cur && bank.source === 'auto') {          // 莊家牌面一確定輸贏就先算好下一局的注，不等牌收掉（「加速」會自動接著發牌）
+      const e = tracker.decided(now);
+      if (e != null) recomputeBet(e, true);
+    }
+    if (bank.settleAt && now >= bank.settleAt && !tracker.cur) { bank.settleAt = 0; if (bank.value != null) recomputeBet(bank.value); }
+    feedBalance(t.balance, now);
+    feedMeter(t, now);
+
+    // 是不是輪到你：按鈕（紅＋綠）亮著最準；看不出按鈕時才用「莊家還有一張蓋牌」判斷
+    const btn = t.ok ? t.buttons.state : null;
+    if (btn === 'on') { live.btnWorks = true; live.offHands = 0; } else if (live.offHands >= 2) live.btnWorks = false;
+    const n = v ? v.player.length : 0;
+    const possible = !!(v && v.ok && t.readable && n >= 2 && n <= 4 && (btn === 'on' || (t.hidden && t.geomErr < 0.15)));
+    if (!possible) { live.key = null; live.n = 0; idle(t, now); return; }
+
+    if (live.key === v.key) { if (!repeat) live.n++; } else { live.key = v.key; live.n = 1; live.t0 = now; live.onAt = 0; }
+    if (btn === 'on') { if (!live.onAt) live.onAt = now; } else live.onAt = 0;
+    const held = now - live.t0, stable = live.n >= 2 || held >= 150;
+    // 沒對上總點數時（可能發牌動畫還沒跑完）：牌的位置也要連續不動才算
+    const g = [t.P.x0, t.P.y0, t.P.w, t.D.x0, t.D.w], tol = Math.max(1.5, 0.02 * t.P.h);
+    const still = live.geo && live.geo.every((x, i) => Math.abs(x - g[i]) <= tol);
+    live.geo = g;
+    const unsureOk = still && live.n >= 4 && held >= 350;
+
+    const total = E.handTotal(v.player.map(c => E.card(c.r, c.s))).total;
+    const doubled = n === 3 && tracker.doubled();
+    let ready;
+    // 按鈕亮著、兩個總點數都對上、每張牌都看得很清楚 → 一幀就夠；否則要連續兩幀一致
+    const clear = v.conf && t.totalOk === true && t.dealerOk === true && !t.fixed.length && t.dealer.rankScore > 0.75 && t.player.every(c => c.rankScore > 0.75);
+    if (btn === 'on') {
+      ready = v.conf ? stable || clear : unsureOk;
+      const on = now - live.onAt;
+      if (n >= 3 && total === 21 && on < 500) ready = false;                                   // 21 點通常會自動停牌
+      if (n === 3 && tracker.cur && tracker.cur.advice[2] === 'D' && on < 600) ready = false;  // 剛加倍完，按鈕還沒變灰
+    } else if (btn === null) ready = v.conf ? stable && held >= (live.btnWorks ? 400 : 120) : unsureOk && held >= 500;
+    else ready = !live.btnWorks && v.conf && held >= 1500;                                      // 按鈕顏色判斷失靈時的保險
+    if (btn !== 'on' && n >= 3 && total === 21) ready = false;
+    if (doubled) ready = false;
+    if (!ready) { if (v.key !== live.shown) idle(t, now); else if (btn === 'on') live.turnAt = now; return; }
+
+    live.turnAt = now;
+    if (v.key === live.shown) {
+      if (v.conf && !live.shownConf) { live.shownConf = true; if (activeTab !== 'manual') show(t, v, false); }
+      return;
+    }
+    live.shown = v.key; live.shownConf = v.conf;
+    show(t, v, true);
+  }
+
+  function idle(t, now) {
+    if (now - live.turnAt < 1200) return;
+    if (live.shown !== null) { live.shown = null; $('advice').classList.add('stale'); }
+    const lost = !t.ok && !t.empty && now - live.okAt > 8000;
+    setStatus(lost ? 'warn' : 'on', lost ? '找不到牌桌' : '等待你的回合…');
+    if (activeTab !== 'manual' && !['H', 'S', 'D'].some(k => $('advice').classList.contains(k))) {
+      renderMessage('empty', '—', lost ? '畫面上找不到牌桌：確認遊戲有在螢幕上、沒被擋住' : '等待你的回合…');
+    }
+  }
+
+  function show(t, v, withCue) {
+    const player = v.player.map(c => E.card(c.r, c.s)), up = E.card(v.up.r, v.up.s), ctx = context(t);
+    const res = E.analyze(player, up, ctx.opts);
+    current = { t, v };
+    if (isMove(res.best)) {
+      tracker.advise(player.length, res.best);
+      if (withCue) A.cue(res.best, { beep: settings.beep, voice: settings.voice, uncertain: !v.conf });
+    }
+    if (withCue && !v.conf) takeSnapshot(t);
+    if (activeTab === 'manual') return;
+    renderAdvice(res, player, up, { unconfirmed: !v.conf, live: true, counting: ctx.counting });
+    renderReadout(t, v);
+    setStatus(v.conf ? 'turn' : 'warn', v.conf ? '輪到你' : '輪到你・讀牌未確認');
   }
 
   // ---------- 回報：保存最近一次「讀牌未確認」時的原始畫面 ----------
   let snap = null; // { file, name }
-  function takeSnapshot(r) {
+  function takeSnapshot(t) {
     try {
-      const c = document.createElement('canvas');
-      c.width = frameC.width; c.height = frameC.height;
-      c.getContext('2d').drawImage(frameC, 0, 0);
-      const t = new Date(), pad = n => String(n).padStart(2, '0');
-      const read = r.dealer.rank + r.dealer.suit + '_' + r.player.map(x => (x.readAs || x.rank) + x.suit).join('-');
-      const name = `bj_${t.getMonth() + 1}${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}${pad(t.getSeconds())}_${read}_框${r.ovalP ? r.ovalP.text.replace('/', 's') : 'x'}.jpg`;
-      c.toBlob(b => { if (b) { snap = { file: new File([b], name, { type: 'image/jpeg' }), name }; $('reportBtn').classList.remove('hidden'); } }, 'image/jpeg', 0.92);
+      const d = new Date(), pad = n => String(n).padStart(2, '0');
+      const read = t.dealer.rank + t.dealer.suit + '_' + t.player.map(x => (x.readAs || x.rank) + x.suit).join('-');
+      const name = `bj_${d.getMonth() + 1}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}_${read}_框${t.ovalP ? t.ovalP.text.replace('/', 's') : 'x'}.jpg`;
+      capture.snapshot().toBlob(b => { if (b) { snap = { file: new File([b], name, { type: 'image/jpeg' }), name }; $('reportBtn').classList.remove('hidden'); } }, 'image/jpeg', 0.92);
     } catch (e) { /* 忽略 */ }
   }
-  function shareSnapshot() {
-    if (!snap) return;
-    const data = { files: [snap.file], title: '21 點小助手讀錯畫面' };
+  function shareFile(file, name, title) {
+    const data = { files: [file], title };
     if (navigator.canShare && navigator.canShare(data)) navigator.share(data).catch(() => {});
-    else { const a = document.createElement('a'); a.href = URL.createObjectURL(snap.file); a.download = snap.name; a.click(); }
+    else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; a.click(); }
   }
 
-  function renderReadout(r) {
+  function renderReadout(t, v) {
     $('readout').classList.remove('hidden');
-    const chip = (c, pos) => {
+    const chip = (c, r, pos) => {
       const el = document.createElement('button');
-      el.className = 'chip' + (c.suit && RED[c.suit] ? ' red' : '') + (c.rankScore < 0.75 && !c.inferred && !c.fixedByTotal ? ' low' : '') + (c.inferred || c.fixedByTotal ? ' inferred' : '') + (overrides.map[pos] ? ' fixed' : '');
-      el.textContent = c.rank + (c.suit ? SUIT_SYM[c.suit] : '');
-      el.onclick = () => openPicker(pos, c);
+      el.className = 'chip' + (c.suit && RED[c.suit] ? ' red' : '') + (c.rankScore < 0.75 && !c.inferred ? ' low' : '') + (c.inferred ? ' inferred' : '') + (overrides.map[pos] ? ' fixed' : '');
+      el.textContent = r + (c.suit ? SUIT_SYM[c.suit] : '');
+      el.onclick = () => openPicker(pos, r);
       return el;
     };
     const d = $('readDealer'), p = $('readPlayer');
     d.innerHTML = ''; p.innerHTML = '';
-    d.appendChild(chip(r.dealer, 'D'));
-    r.player.forEach((c, i) => p.appendChild(chip(c, i)));
+    d.appendChild(chip(t.dealer, v.up.r, 'D'));
+    t.player.forEach((c, i) => p.appendChild(chip(c, v.player[i].r, i)));
   }
 
-  function openPicker(pos, c) {
+  function openPicker(pos, now) {
     const keys = $('pickerKeys');
     keys.innerHTML = '';
-    for (const rk of ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K']) {
+    for (const rk of E.RANKS) {
       const b = document.createElement('button');
-      b.className = 'key' + (rk === c.rank ? ' sel' : '');
+      b.className = 'key' + (rk === now ? ' sel' : '');
       b.textContent = rk;
       b.onclick = () => {
         $('picker').classList.add('hidden');
-        if (rk === c.rank) return;
+        if (rk === now || !current) return;
         overrides.map[pos] = rk;   // 只修正這一手，不學習
-        shownKey = null; pending = { key: null, n: 0 };
-        // 立即用修正後的牌重算
-        if (current) {
-          if (pos === 'D') current.dealer.rank = rk; else current.player[pos].rank = rk;
-          current.consistent = true;
-          const up = E.card(current.dealer.rank, current.dealer.suit);
-          const player = current.player.map(x => E.card(x.rank, x.suit));
-          const res = E.analyze(player, up);
-          renderAdvice(res, player, up, false); renderReadout(current); shownConfirmed = true; setStatus('turn', '輪到你');
-          shownKey = current.dealer.rank + '|' + current.player.map(x => x.rank + (x.suit || '')).join(',');
-          if (['H', 'S', 'D'].includes(res.best)) A.cue(res.best, { beep: settings.beep, voice: settings.voice });
-        }
+        const v = viewOf(current.t);
+        live.shown = v.key; live.shownConf = true;
+        show(current.t, v, true);  // 立即用修正後的牌重算
       };
       keys.appendChild(b);
     }
@@ -428,37 +342,37 @@
   }
   $('pickerCancel').onclick = () => $('picker').classList.add('hidden');
 
-  function drawPreview(r) {
-    const c = $('preview');
-    const w = work.width, h = work.height;
-    // 只畫出牌桌附近（避免整個螢幕太小）
-    let sx = 0, sy = 0, sw = w, sh = h;
-    if (r.ok) {
-      const P = r.table.player, D = r.table.dealer, H = P.h;
-      sx = Math.max(0, D.x0 - 4 * H); sy = Math.max(0, D.y0 - 1.2 * H);
-      sw = Math.min(w - sx, 9 * H); sh = Math.min(h - sy, 4.2 * H);
-    }
-    c.width = Math.round(sw * 2); c.height = Math.round(sh * 2);
-    pctx.drawImage(work, sx, sy, sw, sh, 0, 0, c.width, c.height);
-    pctx.fillStyle = '#ffcc33'; pctx.font = 'bold 28px sans-serif';
-    pctx.fillText(`畫面轉 ${MODES[good.mode].rot}°${MODES[good.mode].swap ? '（對調）' : ''}${r.ok ? '・找到牌桌' : '・找不到牌桌'}`, 12, 36);
-    if (r.ok) {
-      pctx.lineWidth = 3;
-      for (const [g, col] of [[r.table.dealer, '#ffcc33'], [r.table.player, '#3ddc84']]) {
-        pctx.strokeStyle = col;
-        pctx.strokeRect((g.x0 - sx) * 2, (g.y0 - sy) * 2, g.w * 2, g.h * 2);
-      }
-    }
+  // 顯示擷取畫面（只畫牌桌那一塊）
+  const pctx = $('preview').getContext('2d');
+  function drawPreview(t) {
+    const c = $('preview'), src = capture.lock ? capture.roi : capture.work;
+    if (!src.width) return;
+    if (c.width !== src.width) c.width = src.width;
+    if (c.height !== src.height) c.height = src.height;
+    pctx.drawImage(src, 0, 0);
+    if (!t.ok || !capture.lock) return;
+    pctx.lineWidth = 3;
+    for (const [g, col] of [[t.D, '#ffcc33'], [t.P, '#3ddc84']]) { pctx.strokeStyle = col; pctx.strokeRect(g.x0, g.y0, g.w, g.h); }
   }
 
-  let loopTimer = null;
+  // ---------- 主迴圈 ----------
+  let stream = null, running = false, wakeLock = null, loopTimer = null, ticks = 0, cost = 0;
   function loop() {
     if (!running) return;
     const t0 = performance.now();
     if (video.paused && video.srcObject) video.play().catch(() => {});
-    try { processFrame(); } catch (e) { console.error(e); }
+    try {
+      const t = capture.read(t0);
+      if (t) {
+        handle(t, performance.now());
+        if (settings.preview && ticks % 3 === 0) drawPreview(t);
+        if (++ticks % 12 === 0) $('diag').textContent = `v${VERSION}・${capture.describe(t0)}・每次 ${Math.round(cost)} 毫秒`;
+      }
+    } catch (e) { console.error(e); }
     const dt = performance.now() - t0;
-    loopTimer = setTimeout(loop, Math.max(40, 170 - dt));
+    cost = cost ? cost * 0.95 + dt * 0.05 : dt;
+    // 桌上有牌時每秒看 20 次左右，沒牌時 8 次；處理得慢就自動放慢，留時間給瀏覽器
+    loopTimer = setTimeout(loop, Math.max(12, dt * 0.35, (t0 - live.cardsAt < 2500 ? 50 : 120) - dt));
   }
 
   async function start() {
@@ -469,17 +383,18 @@
       return;
     }
     try {
-      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 10, max: 15 } }, audio: false });
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30, max: 30 } }, audio: false });
     } catch (e) {
       setStatus('warn', '螢幕分享被取消');
       return;
     }
     video.srcObject = stream;
     try { await video.play(); } catch (e) { /* iOS 有時不需要 */ }
-    const track = stream.getVideoTracks()[0];
-    track.addEventListener('ended', stop);
-    startAngle = deviceAngle(); angleKey = null; good = { mode: 0, res: 0 }; lastVW = lastVH = 0; lastChangeAt = performance.now();
-    bank.start = bank.value; bank.rec = null; bank.cand = { v: null, n: 0 }; chips = 0; cardsVisible = false; noCardFrames = 0; if (bank.value != null) setBank(bank.value, bank.source);
+    stream.getVideoTracks()[0].addEventListener('ended', stop);
+    capture.begin();
+    Object.assign(live, { key: null, n: 0, frame: null, geo: null, shown: null, turnAt: -1e9, okAt: performance.now(), offHands: 0, btnWorks: false, cardsAt: -1e9 });
+    Object.assign(bank, { cand: { v: null, n: 0, t0: 0 }, mcand: { v: null, n: 0, t0: 0 }, meter: null, said: null, settleAt: performance.now() + 2500, rec: null, pending: false, start: bank.source === 'manual' ? bank.value : null });
+    tracker.reset();
     running = true;
     $('startBtn').disabled = true; $('stopBtn').disabled = false;
     setStatus('on', '偵測中…');
@@ -491,11 +406,12 @@
   function stop() {
     running = false;
     clearTimeout(loopTimer);
+    capture.end();
     if (stream) stream.getTracks().forEach(t => t.stop());
     stream = null; video.srcObject = null;
     $('startBtn').disabled = false; $('stopBtn').disabled = true;
     setStatus('idle', '已停止');
-    shownKey = null;
+    live.shown = null;
     if (wakeLock) { try { wakeLock.release(); } catch (e) { /* */ } wakeLock = null; }
   }
 
@@ -530,39 +446,79 @@
   }
   function manualUpdate() {
     const h = $('mHand'); h.innerHTML = '';
-    manual.cards.forEach(c => { const el = document.createElement('span'); el.className = 'chip' + (c.s && RED[c.s] ? ' red' : ''); el.textContent = c.r + (c.s ? SUIT_SYM[c.s] : ''); h.appendChild(el); });
+    manual.cards.forEach(c => { const el = document.createElement('span'); el.className = 'chip' + (c.s && RED[c.s] ? ' red' : ''); el.textContent = cardText(c); h.appendChild(el); });
     if (!manual.up || manual.cards.length < 2) { renderMessage('empty', '—', !manual.up ? '先選莊家明牌' : '再選你的牌（至少兩張）'); return; }
-    const up = E.card(manual.up, 'S');
-    const player = manual.cards.map(c => E.card(c.r, c.s));
-    renderAdvice(E.analyze(player, up), player, up);
+    const up = E.card(manual.up, null), player = manual.cards.map(c => E.card(c.r, c.s));
+    const total = totalNow(), bet = bank.meter || bank.rec;
+    renderAdvice(E.analyze(player, up, { util: total && bet ? B.makeUtil(total, bet) : B.defaultUtil }), player, up);
   }
 
   // ---------- 策略表 ----------
   function buildChart() {
-    const root = $('chart');
-    const groups = [];
+    const box = $('chart'), groups = [];
     for (const row of CH.rows) { let g = groups.find(x => x.name === row.group); if (!g) groups.push(g = { name: row.group, rows: [] }); g.rows.push(row); }
     for (const g of groups) {
-      const h = document.createElement('div'); h.className = 'chart-group'; h.textContent = g.name; root.appendChild(h);
+      const h = document.createElement('div'); h.className = 'chart-group'; h.textContent = g.name; box.appendChild(h);
       const t = document.createElement('table'); t.className = 'chart';
       t.innerHTML = '<tr><th>你＼莊</th>' + CH.ups.map(u => `<th>${u}</th>`).join('') + '</tr>' +
         g.rows.map(r => '<tr><td class="rowh">' + r.label + '</td>' + r.cells.map(c => c ? `<td class="${c.a}">${c.a}${c.p < 0.999 ? '<span class="v">*</span>' : ''}</td>` : '<td></td>').join('') + '</tr>').join('');
-      root.appendChild(t);
+      box.appendChild(t);
     }
   }
 
+  // ---------- 紀錄分頁 ----------
+  const sgn = x => (x > 0 ? '+' : x < 0 ? '−' : '') + (Math.round(Math.abs(x) * 10) / 10).toLocaleString('en-US');
+  function renderLog() {
+    const S = G.summary(log), row = (k, v, note, cls) => `<div class="stat"><span class="k">${k}</span><span class="v ${cls || ''}">${v}</span>${note ? `<span class="n">${note}</span>` : ''}</div>`;
+    let h = '';
+    if (!S.n) h = '<p class="muted">還沒有紀錄。開始螢幕分享後，每打完一局會自動記一筆。</p>';
+    else {
+      const z = Math.abs(S.z), mood = S.known < 30 ? '局數還少，先當參考' : z < 2 ? '在正常的運氣範圍內' : S.z < 0 ? '比預期差很多，超出一般運氣（請把紀錄傳給我檢查）' : '比預期好很多';
+      h += row('已記錄', `${S.n} 局`, S.known < S.n ? `其中 ${S.known} 局知道輸贏` : '');
+      h += row('實際輸贏', `${sgn(S.sum)} 注`, `預期 ${sgn(S.expected)} 注，正負 ${sgn(2 * S.sd).replace('+', '')} 注以內都算正常運氣 → ${mood}`, S.sum > 0 ? 'c-hit' : S.sum < 0 ? 'c-stand' : '');
+      if (S.decisions) h += row('照建議打', fmtPct(S.followed / S.decisions), `${S.followed}／${S.decisions} 次決定`);
+      if (S.checked) h += row('賠率核對', S.match === S.checked ? '全部符合' : `${S.checked - S.match} 局不符`, `餘額變化與規則算出來的一致：${S.match}／${S.checked} 局`, S.match === S.checked ? 'c-hit' : 'c-stand');
+      const vd = shoe.verdict(), ev = shoe.evidence();
+      h += row('洗牌方式', vd === 'fresh' ? '每局重新洗牌' : vd === 'persistent' ? '牌靴沿用' : '還不確定', vd === 'persistent' ? '已自動把前幾局出過的牌算進建議' : vd === 'fresh' ? '不必記牌，每局單獨計算就是最好的打法' : `已看 ${shoe.hands} 局（通常要 40～80 局），目前${ev > 1 ? '偏向沿用' : ev < -1 ? '偏向每局重洗' : '看不出來'}`);
+      if (S.chiP !== null) h += row('發牌分布', S.chiP > 0.01 ? '正常' : '不太正常', `你的前兩張＋莊家明牌共 ${S.rankN} 張，13 種點數平均嗎？（隨機時有 ${fmtPct(Math.max(S.chiP, 0.0001))} 的機會比現在更不平均）`, S.chiP > 0.01 ? '' : 'c-stand');
+      h += row('補到 21 點', S.auto21 + S.ask21 === 0 ? '還沒遇到' : S.ask21 ? '還能選擇' : '自動停牌', S.auto21 + S.ask21 ? `${S.auto21 + S.ask21} 次` : '');
+      h += row('莊家軟 17', S.s17 + S.h17 === 0 ? '還沒遇到' : S.h17 ? `會補牌（${S.h17} 次）` : '停牌', S.h17 ? '⚠ 跟規則說明不同，請把紀錄傳給我' : S.s17 ? `${S.s17} 次，符合規則` : '', S.h17 ? 'c-stand' : '');
+    }
+    $('logStats').innerHTML = h;
+    const name = { H: '補', S: '停', D: '加倍' };
+    $('logList').innerHTML = log.slice(-40).reverse().map(o => {
+      const pc = G.parse(o.p).map(c => E.card(c.r, c.s)), bust = E.handTotal(pc).hard > 21, bj = pc.length === 2 && E.handTotal(pc).total === 21;
+      const d = new Date(o.t), acts = bj ? 'BJ' : (o.q || '').replace(/\d/g, '').split('').map(a => name[a]).concat(bust ? ['爆'] : []).filter(Boolean).join('→') || '—';
+      const pay = o.m !== undefined && o.b ? o.m / o.b : o.r, off = o.m !== undefined && o.b && o.r !== undefined && Math.abs(o.m / o.b - o.r) > 0.02;
+      const sym = s => esc(s).replace(/(\S+?)([SHDC])(?= |$)/g, (m, r, u) => `<i class="${RED[u] ? 'r' : ''}">${r}${SUIT_SYM[u]}</i>`);
+      return `<tr><td>${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}</td><td>${sym(o.p)}</td><td>${sym(o.d)}</td><td>${acts}</td><td>${o.b ? fmtN(o.b) : ''}</td><td class="${pay > 0 ? 'c-hit' : pay < 0 ? 'c-stand' : ''}">${pay === undefined ? '？' : pay === 0 ? '和' : sgn(pay)}${off ? '⚠' : ''}</td></tr>`;
+    }).join('');
+    $('logTable').classList.toggle('hidden', !log.length);
+    $('logExport').disabled = $('logClear').disabled = !log.length;
+  }
+  function exportLog() {
+    const head = '時間,你的牌,莊家的牌,原注,加倍,建議,動作,照規則輸贏(注),餘額變化\n';
+    const csv = '\ufeff' + head + log.map(o => [new Date(o.t).toLocaleString('zh-TW', { hour12: false }).replace(/,/g, ''), o.p, o.d, o.b || '', o.x ? '是' : '', o.a || '', o.q || '', o.r === undefined ? '' : o.r, o.m === undefined ? '' : o.m].join(',')).join('\n');
+    const name = `bj_log_${log.length}.csv`;
+    shareFile(new File([csv], name, { type: 'text/csv' }), name, '21 點牌局紀錄');
+  }
+  $('logExport').onclick = exportLog;
+  $('logClear').onclick = () => { if (window.confirm(`確定要清掉全部 ${log.length} 局紀錄嗎？`)) { log = []; saveLog(); shoe = G.shoeTest([]); renderLog(); } };
+
   // ---------- 分頁與設定 ----------
   document.querySelectorAll('.tab').forEach(b => b.onclick = () => {
+    const was = activeTab;
     activeTab = b.dataset.tab;
     document.querySelectorAll('.tab').forEach(x => x.classList.toggle('active', x === b));
-    for (const id of ['live', 'manual', 'chart', 'help']) $('tab-' + id).classList.toggle('hidden', id !== activeTab);
+    for (const id of ['live', 'manual', 'log', 'chart', 'help']) $('tab-' + id).classList.toggle('hidden', id !== activeTab);
     if (activeTab === 'manual') manualUpdate();
-    else if (activeTab === 'live') { shownKey = null; if (!running) renderMessage('empty', '—', '按「開始螢幕分享」後切回遊戲'); }
+    else if (was === 'manual') { live.shown = null; renderMessage('empty', '—', running ? '等待你的回合…' : '按「開始螢幕分享」後切回遊戲'); }
+    if (activeTab === 'log') renderLog();
   });
   function bindOpt(id, key, after) {
     const el = $(id);
     if (el.type === 'checkbox') el.checked = settings[key]; else el.value = settings[key];
-    el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', () => { settings[key] = el.type === 'checkbox' ? el.checked : +el.value; store.set(key, settings[key]); if (after) after(); });
+    el.addEventListener('input', () => { settings[key] = el.type === 'checkbox' ? el.checked : +el.value; store.set(key, settings[key]); if (after) after(); });
   }
   bindOpt('optBeep', 'beep');
   bindOpt('optVoice', 'voice');
@@ -572,27 +528,26 @@
     const v = Math.round(Number(String($('balInput').value).replace(/[^0-9]/g, '')));
     if (!v) return;
     A.unlock();
-    bank.auto = null; bank.cand = { v: null, n: 0 };
-    setBank(v, 'manual'); recomputeBet();
+    bank.cand = { v: null, n: 0, t0: 0 };
+    setBank(v, 'manual', performance.now()); recomputeBet(v);
     $('balInput').value = '';
   };
-  $('balReset').onclick = () => { if (bank.value != null) { bank.start = bank.value; renderBank(); } };
+  $('balReset').onclick = () => { if (bank.value != null) { bank.start = totalNow(); renderBank(); } };
   $('bankbar').onclick = () => { document.querySelector('.tab[data-tab="live"]').click(); $('balInput').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
   A.setVolume(settings.vol);
   $('preview').classList.toggle('hidden', !settings.preview);
   $('startBtn').onclick = start;
-  $('reportBtn').onclick = shareSnapshot;
+  $('reportBtn').onclick = () => { if (snap) shareFile(snap.file, snap.name, '21 點小助手讀錯畫面'); };
   $('stopBtn').onclick = stop;
   $('testBtn').onclick = () => {
     A.unlock();
-    const seq = ['H', 'S', 'D'];
-    seq.forEach((a, i) => setTimeout(() => A.cue(a, { beep: settings.beep, voice: settings.voice }), i * 1600));
+    ['H', 'S', 'D'].forEach((a, i) => setTimeout(() => A.cue(a, { beep: settings.beep, voice: settings.voice }), i * 1600));
   };
   if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) $('unsupported').classList.remove('hidden');
 
   buildManual();
   buildChart();
 
-  // 測試用：讓自動化測試能餵圖片
-  window.__bj = { handleResult, recognizeImage: (small, scale, crop) => V.recognize(small, scale, crop, T), E, settings };
+  // 自動化測試用
+  window.__bj = { E, B, G, settings, bank, live, tracker, capture, handle, dump: () => ({ log, bank: { value: bank.value, total: totalNow(), rec: bank.rec, meter: bank.meter }, cost, ticks: capture.ticks, frames: capture.frames, shoe: { e: shoe.evidence(), v: shoe.verdict() } }) };
 })();

@@ -127,3 +127,17 @@ table.chart td .v { font-size: 9px; opacity: .8; vertical-align: super; }
 .chip.inferred { border: 2px dashed #6cc4ff; }
 .readout .hint .btn { margin-left: 8px; padding: 4px 10px; font-size: 12px; }
 .bankbar b.c-hit { color: var(--hit); }
+
+/* 牌局紀錄 */
+.stat { display: grid; grid-template-columns: 92px auto 1fr; gap: 2px 12px; align-items: baseline; padding: 9px 2px; border-bottom: 1px solid var(--line); }
+.stat .k { color: var(--muted); font-size: 14px; }
+.stat .v { font-weight: 800; font-size: 17px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.stat .n { color: var(--muted); font-size: 13px; line-height: 1.45; }
+.logbtn { margin: 12px 0; }
+.logwrap { overflow-x: auto; }
+table.log { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+table.log th { color: var(--muted); font-weight: 600; font-size: 13px; text-align: left; }
+table.log th, table.log td { padding: 6px 8px 6px 2px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+table.log th:last-child, table.log td:last-child, table.log th:nth-child(5), table.log td:nth-child(5) { text-align: right; }
+table.log i { font-style: normal; margin-right: 5px; } table.log i.r { color: #ff8a80; }
+@media (max-width: 480px) { .stat { grid-template-columns: 84px 1fr; } .stat .n { grid-column: 2; } .tab { font-size: 14px; } }
